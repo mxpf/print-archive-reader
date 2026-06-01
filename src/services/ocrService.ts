@@ -15,12 +15,14 @@ export interface OcrProgress {
 }
 
 export type OcrImageFormat = 'bmp' | 'png'
+export type OcrQuality = 'accurate' | 'fast'
 
 export interface OcrDebugInfo {
   pageId: string
   pageNumber: number
   stage: string
   imageFormat: OcrImageFormat
+  quality?: OcrQuality
   sourceWidth: number
   sourceHeight: number
   preparedWidth: number
@@ -46,9 +48,13 @@ type PreparedOcrImage = {
 
 interface TesseractOcrOptions {
   imageFormat?: OcrImageFormat
+  quality?: OcrQuality
 }
 
-const maxOcrLongEdge = 1800
+const accurateOcrLongEdge = 3200
+const fastOcrLongEdge = 2200
+const maxOcrUpscale = 3.25
+const ocrPadding = 72
 
 const sampleParagraphs = [
   'The page had yellowed at the edges, yet the words remained clear enough to ask for another life. A private library is never quite private; it is a conversation temporarily held in trust.',
@@ -116,11 +122,12 @@ export async function runTesseractOcr(
   let activePage: SourcePage | undefined
   let activeIndex = 0
   const assetBase = getOcrAssetBase()
+  const quality = options.quality ?? 'accurate'
 
   const worker = await createWorker('eng', 1, {
     workerPath: `${assetBase}/worker.min.js`,
     corePath: `${assetBase}/core`,
-    langPath: `${assetBase}/lang`,
+    langPath: `${assetBase}/${quality === 'accurate' ? 'lang-accurate' : 'lang-fast'}`,
     workerBlobURL: false,
     gzip: true,
     logger: (message) => {
@@ -138,7 +145,7 @@ export async function runTesseractOcr(
   try {
     await worker.setParameters({
       preserve_interword_spaces: '1',
-      tessedit_pageseg_mode: PSM.AUTO,
+      tessedit_pageseg_mode: PSM.SINGLE_COLUMN,
       user_defined_dpi: '300',
     })
 
@@ -155,7 +162,7 @@ export async function runTesseractOcr(
         status: `Preparing page ${page.pageNumber}`,
       })
 
-      const preparedImage = await preparePageImage(page, options.imageFormat ?? 'bmp')
+      const preparedImage = await preparePageImage(page, options.imageFormat ?? 'png', quality)
       onProgress({
         engine: 'tesseract',
         current: index,
@@ -255,7 +262,7 @@ function getOcrAssetBase() {
   return `${base}/ocr`
 }
 
-async function preparePageImage(page: SourcePage, imageFormat: OcrImageFormat): Promise<PreparedOcrImage> {
+async function preparePageImage(page: SourcePage, imageFormat: OcrImageFormat, quality: OcrQuality): Promise<PreparedOcrImage> {
   if (!isRasterImage(page.imageUrl)) {
     return {
       image: page.imageUrl,
@@ -264,6 +271,7 @@ async function preparePageImage(page: SourcePage, imageFormat: OcrImageFormat): 
         pageNumber: page.pageNumber,
         stage: 'source passthrough',
         imageFormat,
+        quality,
         sourceWidth: 0,
         sourceHeight: 0,
         preparedWidth: 0,
@@ -292,13 +300,14 @@ async function preparePageImage(page: SourcePage, imageFormat: OcrImageFormat): 
         }
       : { sx: 0, sy: 0, sw: sourceWidth, sh: sourceHeight }
   const rotation = normalizeRotation(page.rotation)
-  const scale = Math.min(1, maxOcrLongEdge / Math.max(crop.sw, crop.sh))
+  const targetLongEdge = quality === 'accurate' ? accurateOcrLongEdge : fastOcrLongEdge
+  const scale = Math.min(maxOcrUpscale, targetLongEdge / Math.max(crop.sw, crop.sh))
   const drawWidth = Math.max(1, Math.round(crop.sw * scale))
   const drawHeight = Math.max(1, Math.round(crop.sh * scale))
   const canvas = document.createElement('canvas')
   const sideways = rotation === 90 || rotation === 270
-  canvas.width = sideways ? drawHeight : drawWidth
-  canvas.height = sideways ? drawWidth : drawHeight
+  canvas.width = (sideways ? drawHeight : drawWidth) + ocrPadding * 2
+  canvas.height = (sideways ? drawWidth : drawHeight) + ocrPadding * 2
   const context = canvas.getContext('2d')
 
   if (!context) {
@@ -309,6 +318,7 @@ async function preparePageImage(page: SourcePage, imageFormat: OcrImageFormat): 
         pageNumber: page.pageNumber,
         stage: 'canvas unavailable',
         imageFormat,
+        quality,
         sourceWidth,
         sourceHeight,
         preparedWidth: 0,
@@ -336,6 +346,7 @@ async function preparePageImage(page: SourcePage, imageFormat: OcrImageFormat): 
   context.translate(canvas.width / 2, canvas.height / 2)
   context.rotate((rotation * Math.PI) / 180)
   context.drawImage(sourceImage, crop.sx, crop.sy, crop.sw, crop.sh, -drawWidth / 2, -drawHeight / 2, drawWidth, drawHeight)
+  normalizeBookPageCanvas(canvas)
 
   const previewDataUrl = canvas.toDataURL('image/png')
   const preparedImage = imageFormat === 'bmp' ? canvasToBmpDataUrl(canvas) : previewDataUrl
@@ -347,6 +358,7 @@ async function preparePageImage(page: SourcePage, imageFormat: OcrImageFormat): 
       pageNumber: page.pageNumber,
       stage: 'prepared image',
       imageFormat,
+      quality,
       sourceWidth,
       sourceHeight,
       preparedWidth: canvas.width,
@@ -391,6 +403,47 @@ function loadImage(source: string) {
     image.onerror = () => reject(new Error('Could not load page image for OCR.'))
     image.src = source
   })
+}
+
+function normalizeBookPageCanvas(canvas: HTMLCanvasElement) {
+  const context = canvas.getContext('2d')
+  if (!context) return
+
+  const imageData = context.getImageData(0, 0, canvas.width, canvas.height)
+  const pixels = imageData.data
+  const histogram = new Array<number>(256).fill(0)
+  const grays = new Uint8Array(canvas.width * canvas.height)
+
+  for (let offset = 0, grayIndex = 0; offset < pixels.length; offset += 4, grayIndex += 1) {
+    const gray = Math.round(pixels[offset] * 0.299 + pixels[offset + 1] * 0.587 + pixels[offset + 2] * 0.114)
+    grays[grayIndex] = gray
+    histogram[gray] += 1
+  }
+
+  const total = grays.length
+  const low = histogramPercentile(histogram, total * 0.02)
+  const high = Math.max(low + 1, histogramPercentile(histogram, total * 0.985))
+  const range = high - low
+
+  for (let offset = 0, grayIndex = 0; offset < pixels.length; offset += 4, grayIndex += 1) {
+    const normalized = clamp(((grays[grayIndex] - low) / range) * 255, 0, 255)
+    const lifted = normalized > 165 ? Math.min(255, normalized + 18) : Math.max(0, normalized - 14)
+    pixels[offset] = lifted
+    pixels[offset + 1] = lifted
+    pixels[offset + 2] = lifted
+    pixels[offset + 3] = 255
+  }
+
+  context.putImageData(imageData, 0, 0)
+}
+
+function histogramPercentile(histogram: number[], target: number) {
+  let running = 0
+  for (let value = 0; value < histogram.length; value += 1) {
+    running += histogram[value]
+    if (running >= target) return value
+  }
+  return histogram.length - 1
 }
 
 function canvasToBmpDataUrl(canvas: HTMLCanvasElement) {

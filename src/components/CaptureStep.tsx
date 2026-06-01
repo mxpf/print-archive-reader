@@ -16,6 +16,7 @@ const mockPageImages = [
 
 export function CaptureStep({ draft, onChange }: Props) {
   const videoRef = useRef<HTMLVideoElement | null>(null)
+  const previewRef = useRef<HTMLDivElement | null>(null)
   const [mediaStream, setMediaStream] = useState<MediaStream | null>(null)
   const [cameraAvailable, setCameraAvailable] = useState(false)
   const [streamError, setStreamError] = useState('')
@@ -93,14 +94,16 @@ export function CaptureStep({ draft, onChange }: Props) {
 
   const captureFrame = () => {
     const video = videoRef.current
+    const preview = previewRef.current
     if (!video?.videoWidth || !video.videoHeight) return ''
 
+    const crop = preview ? getVideoGuideCrop(video, preview) : { sx: 0, sy: 0, sw: video.videoWidth, sh: video.videoHeight }
     const canvas = document.createElement('canvas')
-    canvas.width = video.videoWidth
-    canvas.height = video.videoHeight
+    canvas.width = Math.round(crop.sw)
+    canvas.height = Math.round(crop.sh)
     const context = canvas.getContext('2d')
     if (!context) return ''
-    context.drawImage(video, 0, 0, canvas.width, canvas.height)
+    context.drawImage(video, crop.sx, crop.sy, crop.sw, crop.sh, 0, 0, canvas.width, canvas.height)
     return canvas.toDataURL('image/jpeg', 0.92)
   }
 
@@ -178,7 +181,7 @@ export function CaptureStep({ draft, onChange }: Props) {
             <CaptureModeButton icon={Images} label="Facing pages" active={captureMode === 'spread'} onClick={() => setCaptureMode('spread')} />
           </div>
         </div>
-        <div className={`relative max-h-[64vh] ${captureMode === 'spread' ? 'aspect-[4/3]' : 'aspect-[3/4]'}`}>
+        <div ref={previewRef} className={`relative max-h-[64vh] ${captureMode === 'spread' ? 'aspect-[4/3]' : 'aspect-[3/4]'}`}>
           {cameraAvailable ? (
             <video ref={videoRef} autoPlay playsInline muted className="h-full w-full object-cover" />
           ) : (
@@ -189,6 +192,11 @@ export function CaptureStep({ draft, onChange }: Props) {
             </div>
           )}
           <div className="pointer-events-none absolute inset-5 rounded-md border-2 border-white/70" />
+          {cameraAvailable ? (
+            <div className="pointer-events-none absolute left-7 right-7 top-7 rounded-full bg-black/45 px-2 py-1 text-center text-xs">
+              Fill the guide with the page
+            </div>
+          ) : null}
           {captureMode === 'spread' ? (
             <>
               <div className="pointer-events-none absolute inset-y-5 left-1/2 w-px -translate-x-1/2 bg-white/70" />
@@ -345,4 +353,39 @@ function Mini({
       <Icon size={15} />
     </button>
   )
+}
+
+function getVideoGuideCrop(video: HTMLVideoElement, preview: HTMLDivElement) {
+  const videoWidth = video.videoWidth
+  const videoHeight = video.videoHeight
+  const previewWidth = preview.clientWidth
+  const previewHeight = preview.clientHeight
+  const guideInset = Math.min(20, previewWidth * 0.06, previewHeight * 0.06)
+  const videoAspect = videoWidth / videoHeight
+  const previewAspect = previewWidth / previewHeight
+  const renderedWidth = videoAspect > previewAspect ? previewHeight * videoAspect : previewWidth
+  const renderedHeight = videoAspect > previewAspect ? previewHeight : previewWidth / videoAspect
+  const offsetX = (previewWidth - renderedWidth) / 2
+  const offsetY = (previewHeight - renderedHeight) / 2
+  const guide = {
+    x: guideInset,
+    y: guideInset,
+    width: previewWidth - guideInset * 2,
+    height: previewHeight - guideInset * 2,
+  }
+  const sx = clamp(((guide.x - offsetX) / renderedWidth) * videoWidth, 0, videoWidth)
+  const sy = clamp(((guide.y - offsetY) / renderedHeight) * videoHeight, 0, videoHeight)
+  const ex = clamp(((guide.x + guide.width - offsetX) / renderedWidth) * videoWidth, 0, videoWidth)
+  const ey = clamp(((guide.y + guide.height - offsetY) / renderedHeight) * videoHeight, 0, videoHeight)
+
+  return {
+    sx,
+    sy,
+    sw: Math.max(1, ex - sx),
+    sh: Math.max(1, ey - sy),
+  }
+}
+
+function clamp(value: number, min: number, max: number) {
+  return Math.min(max, Math.max(min, value))
 }
