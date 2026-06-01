@@ -91,7 +91,7 @@ export function OCRProcessingStep({ draft, onChange }: Props) {
         status: 'OCR draft ready',
       })
     } catch (caught) {
-      const message = caught instanceof Error ? caught.message : 'The OCR engine failed to read these pages.'
+      const message = describeOcrError(caught)
       setError(message)
       setProgress({
         engine: selectedEngine,
@@ -179,7 +179,8 @@ export function OCRProcessingStep({ draft, onChange }: Props) {
             </div>
             {error ? (
               <div className="mt-4 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm leading-6 text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-100">
-                {error}
+                <strong className="block font-semibold">Local OCR failed.</strong>
+                <span>{error}</span>
               </div>
             ) : null}
           </>
@@ -212,4 +213,19 @@ export function OCRProcessingStep({ draft, onChange }: Props) {
 
 function getStoredOcrEngine(): OcrEngine {
   return localStorage.getItem('print-archive-ocr-engine') === 'mock' ? 'mock' : 'tesseract'
+}
+
+function describeOcrError(caught: unknown) {
+  if (caught instanceof Error && caught.message) return caught.message
+  if (typeof caught === 'string' && caught.trim()) return caught
+  if (caught instanceof Event) return caught.type ? `Browser event: ${caught.type}` : 'A browser event stopped the OCR worker.'
+
+  try {
+    const serialized = JSON.stringify(caught)
+    if (serialized && serialized !== '{}') return serialized
+  } catch {
+    // Keep the user-facing fallback below.
+  }
+
+  return 'The OCR engine failed before returning details. Try again after reloading, or use the mock draft while we inspect the browser console.'
 }

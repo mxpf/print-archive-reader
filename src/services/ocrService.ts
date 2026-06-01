@@ -14,6 +14,9 @@ export interface OcrProgress {
 }
 
 type OcrProgressHandler = (progress: OcrProgress) => void
+type PreparedOcrImage = Blob | string
+
+const maxOcrLongEdge = 2400
 
 const sampleParagraphs = [
   'The page had yellowed at the edges, yet the words remained clear enough to ask for another life. A private library is never quite private; it is a conversation temporarily held in trust.',
@@ -68,12 +71,22 @@ export async function runMockOcr(
 }
 
 export async function runTesseractOcr(pages: SourcePage[], onProgress: OcrProgressHandler): Promise<OcrPage[]> {
+  if (!('Worker' in window)) {
+    throw new Error('This browser does not support Web Workers, which Tesseract.js needs for local OCR.')
+  }
+
   const usablePages = pages.filter((page) => !page.skipped && (page.pageRole ?? 'text') === 'text')
   const results: OcrPage[] = []
   let activePage: SourcePage | undefined
   let activeIndex = 0
+  const assetBase = getOcrAssetBase()
 
   const worker = await createWorker('eng', 1, {
+    workerPath: `${assetBase}/worker.min.js`,
+    corePath: `${assetBase}/core`,
+    langPath: `${assetBase}/lang`,
+    workerBlobURL: false,
+    gzip: true,
     logger: (message) => {
       onProgress({
         engine: 'tesseract',
@@ -153,7 +166,12 @@ function normalizeTesseractStatus(status: string) {
   return status.replaceAll('_', ' ').replace(/^\w/, (letter) => letter.toUpperCase())
 }
 
-async function preparePageImage(page: SourcePage): Promise<string> {
+function getOcrAssetBase() {
+  const base = import.meta.env.BASE_URL.replace(/\/$/, '')
+  return `${base}/ocr`
+}
+
+async function preparePageImage(page: SourcePage): Promise<PreparedOcrImage> {
   if (!isRasterImage(page.imageUrl)) return page.imageUrl
 
   const image = await loadImage(page.imageUrl)
@@ -170,10 +188,13 @@ async function preparePageImage(page: SourcePage): Promise<string> {
         }
       : { sx: 0, sy: 0, sw: sourceWidth, sh: sourceHeight }
   const rotation = normalizeRotation(page.rotation)
+  const scale = Math.min(1, maxOcrLongEdge / Math.max(crop.sw, crop.sh))
+  const drawWidth = Math.max(1, Math.round(crop.sw * scale))
+  const drawHeight = Math.max(1, Math.round(crop.sh * scale))
   const canvas = document.createElement('canvas')
   const sideways = rotation === 90 || rotation === 270
-  canvas.width = Math.max(1, Math.round(sideways ? crop.sh : crop.sw))
-  canvas.height = Math.max(1, Math.round(sideways ? crop.sw : crop.sh))
+  canvas.width = sideways ? drawHeight : drawWidth
+  canvas.height = sideways ? drawWidth : drawHeight
   const context = canvas.getContext('2d')
 
   if (!context) return page.imageUrl
@@ -185,9 +206,9 @@ async function preparePageImage(page: SourcePage): Promise<string> {
   context.filter = `brightness(${clamp(page.brightness, 40, 180)}%) contrast(${clamp(page.contrast, 40, 220)}%)`
   context.translate(canvas.width / 2, canvas.height / 2)
   context.rotate((rotation * Math.PI) / 180)
-  context.drawImage(image, crop.sx, crop.sy, crop.sw, crop.sh, -crop.sw / 2, -crop.sh / 2, crop.sw, crop.sh)
+  context.drawImage(image, crop.sx, crop.sy, crop.sw, crop.sh, -drawWidth / 2, -drawHeight / 2, drawWidth, drawHeight)
 
-  return canvas.toDataURL('image/png')
+  return canvasToBlob(canvas)
 }
 
 function textToHtml(text: string, pageNumber: number) {
@@ -215,6 +236,18 @@ function loadImage(source: string) {
     image.onload = () => resolve(image)
     image.onerror = () => reject(new Error('Could not load page image for OCR.'))
     image.src = source
+  })
+}
+
+function canvasToBlob(canvas: HTMLCanvasElement) {
+  return new Promise<Blob | string>((resolve) => {
+    canvas.toBlob(
+      (blob) => {
+        resolve(blob ?? canvas.toDataURL('image/jpeg', 0.92))
+      },
+      'image/jpeg',
+      0.92,
+    )
   })
 }
 
