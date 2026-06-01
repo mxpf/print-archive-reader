@@ -14,9 +14,9 @@ export interface OcrProgress {
 }
 
 type OcrProgressHandler = (progress: OcrProgress) => void
-type PreparedOcrImage = Blob | string
+type PreparedOcrImage = string
 
-const maxOcrLongEdge = 2400
+const maxOcrLongEdge = 1800
 
 const sampleParagraphs = [
   'The page had yellowed at the edges, yet the words remained clear enough to ask for another life. A private library is never quite private; it is a conversation temporarily held in trust.',
@@ -208,7 +208,7 @@ async function preparePageImage(page: SourcePage): Promise<PreparedOcrImage> {
   context.rotate((rotation * Math.PI) / 180)
   context.drawImage(image, crop.sx, crop.sy, crop.sw, crop.sh, -drawWidth / 2, -drawHeight / 2, drawWidth, drawHeight)
 
-  return canvasToBlob(canvas)
+  return canvas.toDataURL('image/png')
 }
 
 function textToHtml(text: string, pageNumber: number) {
@@ -236,18 +236,6 @@ function loadImage(source: string) {
     image.onload = () => resolve(image)
     image.onerror = () => reject(new Error('Could not load page image for OCR.'))
     image.src = source
-  })
-}
-
-function canvasToBlob(canvas: HTMLCanvasElement) {
-  return new Promise<Blob | string>((resolve) => {
-    canvas.toBlob(
-      (blob) => {
-        resolve(blob ?? canvas.toDataURL('image/jpeg', 0.92))
-      },
-      'image/jpeg',
-      0.92,
-    )
   })
 }
 
