@@ -11,10 +11,42 @@ export interface OcrProgress {
   pageProgress: number
   status: string
   result?: OcrPage
+  debug?: OcrDebugInfo
+}
+
+export type OcrImageFormat = 'bmp' | 'png'
+
+export interface OcrDebugInfo {
+  pageId: string
+  pageNumber: number
+  stage: string
+  imageFormat: OcrImageFormat
+  sourceWidth: number
+  sourceHeight: number
+  preparedWidth: number
+  preparedHeight: number
+  crop: {
+    x: number
+    y: number
+    width: number
+    height: number
+  }
+  rotation: number
+  scale: number
+  approxBytes: number
+  previewDataUrl: string
+  message?: string
 }
 
 type OcrProgressHandler = (progress: OcrProgress) => void
-type PreparedOcrImage = string
+type PreparedOcrImage = {
+  image: string
+  debug: OcrDebugInfo
+}
+
+interface TesseractOcrOptions {
+  imageFormat?: OcrImageFormat
+}
 
 const maxOcrLongEdge = 1800
 
@@ -70,7 +102,11 @@ export async function runMockOcr(
   return results
 }
 
-export async function runTesseractOcr(pages: SourcePage[], onProgress: OcrProgressHandler): Promise<OcrPage[]> {
+export async function runTesseractOcr(
+  pages: SourcePage[],
+  onProgress: OcrProgressHandler,
+  options: TesseractOcrOptions = {},
+): Promise<OcrPage[]> {
   if (!('Worker' in window)) {
     throw new Error('This browser does not support Web Workers, which Tesseract.js needs for local OCR.')
   }
@@ -119,27 +155,55 @@ export async function runTesseractOcr(pages: SourcePage[], onProgress: OcrProgre
         status: `Preparing page ${page.pageNumber}`,
       })
 
-      const imageForOcr = await preparePageImage(page)
-      const { data } = await worker.recognize(imageForOcr)
-      const confidence = Math.round(data.confidence ?? 0)
-      const result: OcrPage = {
-        pageId: page.id,
-        pageNumber: page.pageNumber,
-        html: textToHtml(data.text, page.pageNumber),
-        confidence,
-        status: confidence < 78 || !data.text.trim() ? 'needs_review' : 'complete',
-      }
-      results.push(result)
-      activeIndex = index + 1
+      const preparedImage = await preparePageImage(page, options.imageFormat ?? 'bmp')
       onProgress({
         engine: 'tesseract',
-        current: index + 1,
+        current: index,
         total: usablePages.length,
         pageNumber: page.pageNumber,
-        pageProgress: 0,
-        status: `Finished page ${page.pageNumber}`,
-        result,
+        pageProgress: 0.05,
+        status: `Prepared page ${page.pageNumber}`,
+        debug: preparedImage.debug,
       })
+
+      try {
+        const { data } = await worker.recognize(preparedImage.image)
+        const confidence = Math.round(data.confidence ?? 0)
+        const result: OcrPage = {
+          pageId: page.id,
+          pageNumber: page.pageNumber,
+          html: textToHtml(data.text, page.pageNumber),
+          confidence,
+          status: confidence < 78 || !data.text.trim() ? 'needs_review' : 'complete',
+        }
+        results.push(result)
+        activeIndex = index + 1
+        onProgress({
+          engine: 'tesseract',
+          current: index + 1,
+          total: usablePages.length,
+          pageNumber: page.pageNumber,
+          pageProgress: 0,
+          status: `Finished page ${page.pageNumber}`,
+          result,
+        })
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        onProgress({
+          engine: 'tesseract',
+          current: index,
+          total: usablePages.length,
+          pageNumber: page.pageNumber,
+          pageProgress: 0,
+          status: `Failed on page ${page.pageNumber}`,
+          debug: {
+            ...preparedImage.debug,
+            stage: 'recognize failed',
+            message,
+          },
+        })
+        throw error
+      }
     }
   } finally {
     await worker.terminate()
@@ -171,12 +235,32 @@ function getOcrAssetBase() {
   return `${base}/ocr`
 }
 
-async function preparePageImage(page: SourcePage): Promise<PreparedOcrImage> {
-  if (!isRasterImage(page.imageUrl)) return page.imageUrl
+async function preparePageImage(page: SourcePage, imageFormat: OcrImageFormat): Promise<PreparedOcrImage> {
+  if (!isRasterImage(page.imageUrl)) {
+    return {
+      image: page.imageUrl,
+      debug: {
+        pageId: page.id,
+        pageNumber: page.pageNumber,
+        stage: 'source passthrough',
+        imageFormat,
+        sourceWidth: 0,
+        sourceHeight: 0,
+        preparedWidth: 0,
+        preparedHeight: 0,
+        crop: { x: 0, y: 0, width: 0, height: 0 },
+        rotation: page.rotation,
+        scale: 1,
+        approxBytes: page.imageUrl.length,
+        previewDataUrl: '',
+        message: 'Source is not a raster image URL; OCR received the source value unchanged.',
+      },
+    }
+  }
 
-  const image = await loadImage(page.imageUrl)
-  const sourceWidth = image.naturalWidth || image.width
-  const sourceHeight = image.naturalHeight || image.height
+  const sourceImage = await loadImage(page.imageUrl)
+  const sourceWidth = sourceImage.naturalWidth || sourceImage.width
+  const sourceHeight = sourceImage.naturalHeight || sourceImage.height
   const halfWidth = sourceWidth / 2
   const crop =
     page.captureMode === 'spread' && page.spreadSide
@@ -197,7 +281,32 @@ async function preparePageImage(page: SourcePage): Promise<PreparedOcrImage> {
   canvas.height = sideways ? drawWidth : drawHeight
   const context = canvas.getContext('2d')
 
-  if (!context) return page.imageUrl
+  if (!context) {
+    return {
+      image: page.imageUrl,
+      debug: {
+        pageId: page.id,
+        pageNumber: page.pageNumber,
+        stage: 'canvas unavailable',
+        imageFormat,
+        sourceWidth,
+        sourceHeight,
+        preparedWidth: 0,
+        preparedHeight: 0,
+        crop: {
+          x: Math.round(crop.sx),
+          y: Math.round(crop.sy),
+          width: Math.round(crop.sw),
+          height: Math.round(crop.sh),
+        },
+        rotation,
+        scale,
+        approxBytes: page.imageUrl.length,
+        previewDataUrl: '',
+        message: 'The browser did not provide a 2D canvas context for OCR preprocessing.',
+      },
+    }
+  }
 
   context.imageSmoothingEnabled = true
   context.imageSmoothingQuality = 'high'
@@ -206,9 +315,34 @@ async function preparePageImage(page: SourcePage): Promise<PreparedOcrImage> {
   context.filter = `brightness(${clamp(page.brightness, 40, 180)}%) contrast(${clamp(page.contrast, 40, 220)}%)`
   context.translate(canvas.width / 2, canvas.height / 2)
   context.rotate((rotation * Math.PI) / 180)
-  context.drawImage(image, crop.sx, crop.sy, crop.sw, crop.sh, -drawWidth / 2, -drawHeight / 2, drawWidth, drawHeight)
+  context.drawImage(sourceImage, crop.sx, crop.sy, crop.sw, crop.sh, -drawWidth / 2, -drawHeight / 2, drawWidth, drawHeight)
 
-  return canvas.toDataURL('image/png')
+  const previewDataUrl = canvas.toDataURL('image/png')
+  const preparedImage = imageFormat === 'bmp' ? canvasToBmpDataUrl(canvas) : previewDataUrl
+
+  return {
+    image: preparedImage,
+    debug: {
+      pageId: page.id,
+      pageNumber: page.pageNumber,
+      stage: 'prepared image',
+      imageFormat,
+      sourceWidth,
+      sourceHeight,
+      preparedWidth: canvas.width,
+      preparedHeight: canvas.height,
+      crop: {
+        x: Math.round(crop.sx),
+        y: Math.round(crop.sy),
+        width: Math.round(crop.sw),
+        height: Math.round(crop.sh),
+      },
+      rotation,
+      scale,
+      approxBytes: estimateDataUrlBytes(preparedImage),
+      previewDataUrl,
+    },
+  }
 }
 
 function textToHtml(text: string, pageNumber: number) {
@@ -237,6 +371,87 @@ function loadImage(source: string) {
     image.onerror = () => reject(new Error('Could not load page image for OCR.'))
     image.src = source
   })
+}
+
+function canvasToBmpDataUrl(canvas: HTMLCanvasElement) {
+  const context = canvas.getContext('2d')
+  if (!context) return canvas.toDataURL('image/png')
+
+  const { width, height } = canvas
+  const pixels = context.getImageData(0, 0, width, height).data
+  const rowSize = Math.ceil((width * 3) / 4) * 4
+  const pixelArraySize = rowSize * height
+  const fileSize = 54 + pixelArraySize
+  const buffer = new ArrayBuffer(fileSize)
+  const view = new DataView(buffer)
+  let offset = 0
+
+  writeAscii(view, offset, 'BM')
+  offset += 2
+  view.setUint32(offset, fileSize, true)
+  offset += 4
+  view.setUint32(offset, 0, true)
+  offset += 4
+  view.setUint32(offset, 54, true)
+  offset += 4
+  view.setUint32(offset, 40, true)
+  offset += 4
+  view.setInt32(offset, width, true)
+  offset += 4
+  view.setInt32(offset, height, true)
+  offset += 4
+  view.setUint16(offset, 1, true)
+  offset += 2
+  view.setUint16(offset, 24, true)
+  offset += 2
+  view.setUint32(offset, 0, true)
+  offset += 4
+  view.setUint32(offset, pixelArraySize, true)
+  offset += 4
+  view.setInt32(offset, 2835, true)
+  offset += 4
+  view.setInt32(offset, 2835, true)
+  offset += 4
+  view.setUint32(offset, 0, true)
+  offset += 4
+  view.setUint32(offset, 0, true)
+
+  for (let y = height - 1; y >= 0; y -= 1) {
+    const rowStart = 54 + (height - 1 - y) * rowSize
+    let rowOffset = rowStart
+    for (let x = 0; x < width; x += 1) {
+      const pixelOffset = (y * width + x) * 4
+      view.setUint8(rowOffset, pixels[pixelOffset + 2])
+      view.setUint8(rowOffset + 1, pixels[pixelOffset + 1])
+      view.setUint8(rowOffset + 2, pixels[pixelOffset])
+      rowOffset += 3
+    }
+  }
+
+  return `data:image/bmp;base64,${arrayBufferToBase64(buffer)}`
+}
+
+function writeAscii(view: DataView, offset: number, value: string) {
+  for (let index = 0; index < value.length; index += 1) {
+    view.setUint8(offset + index, value.charCodeAt(index))
+  }
+}
+
+function arrayBufferToBase64(buffer: ArrayBuffer) {
+  const bytes = new Uint8Array(buffer)
+  const chunkSize = 0x8000
+  let binary = ''
+
+  for (let index = 0; index < bytes.length; index += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(index, index + chunkSize))
+  }
+
+  return btoa(binary)
+}
+
+function estimateDataUrlBytes(dataUrl: string) {
+  const base64 = dataUrl.split(',')[1]
+  return base64 ? Math.round((base64.length * 3) / 4) : dataUrl.length
 }
 
 function normalizeRotation(rotation: number) {

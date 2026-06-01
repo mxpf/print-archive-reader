@@ -1,7 +1,7 @@
-import { AlertCircle, CheckCircle2, FileText, Loader2, Play, RotateCcw, ScanText, Wand2 } from 'lucide-react'
+import { AlertCircle, Bug, CheckCircle2, FileText, Loader2, Play, RotateCcw, ScanText, Wand2 } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { buildChaptersFromOcr, runMockOcr, runTesseractOcr } from '../services/ocrService'
-import type { OcrEngine, OcrProgress } from '../services/ocrService'
+import type { OcrDebugInfo, OcrEngine, OcrImageFormat, OcrProgress } from '../services/ocrService'
 import type { ImportDraft, OcrPage } from '../types/book'
 
 interface Props {
@@ -13,6 +13,9 @@ export function OCRProcessingStep({ draft, onChange }: Props) {
   const textPages = draft.sourcePages.filter((page) => !page.skipped && (page.pageRole ?? 'text') === 'text')
   const imageOnly = textPages.length === 0 && draft.sourcePages.some((page) => page.preserveImage && (page.pageRole ?? 'text') !== 'text')
   const [engine, setEngine] = useState<OcrEngine>(getStoredOcrEngine)
+  const [imageFormat, setImageFormat] = useState<OcrImageFormat>(getStoredOcrImageFormat)
+  const [debugMode, setDebugMode] = useState(() => localStorage.getItem('print-archive-ocr-debug') === 'true')
+  const [debugEntries, setDebugEntries] = useState<OcrDebugInfo[]>([])
   const [progress, setProgress] = useState<OcrProgress>({
     engine,
     current: draft.ocrPages.length,
@@ -46,8 +49,10 @@ export function OCRProcessingStep({ draft, onChange }: Props) {
   const startOcr = async (selectedEngine = engine) => {
     if (running || textPages.length === 0) return
     localStorage.setItem('print-archive-ocr-engine', selectedEngine)
+    localStorage.setItem('print-archive-ocr-format', imageFormat)
     setEngine(selectedEngine)
     setError('')
+    setDebugEntries([])
     setProgress({
       engine: selectedEngine,
       current: 0,
@@ -65,6 +70,9 @@ export function OCRProcessingStep({ draft, onChange }: Props) {
     const runningPages: OcrPage[] = []
     const handleProgress = (event: OcrProgress) => {
       setProgress(event)
+      if (event.debug) {
+        setDebugEntries((entries) => [event.debug as OcrDebugInfo, ...entries].slice(0, 6))
+      }
       if (!event.result) return
       runningPages.push(event.result)
       onChange({
@@ -76,7 +84,10 @@ export function OCRProcessingStep({ draft, onChange }: Props) {
     }
 
     try {
-      const recognizedPages = selectedEngine === 'tesseract' ? await runTesseractOcr(draft.sourcePages, handleProgress) : await runMockOcr(draft.sourcePages, handleProgress)
+      const recognizedPages =
+        selectedEngine === 'tesseract'
+          ? await runTesseractOcr(draft.sourcePages, handleProgress, { imageFormat })
+          : await runMockOcr(draft.sourcePages, handleProgress)
       onChange({
         ...draft,
         ocrStatus: 'correcting',
@@ -177,6 +188,41 @@ export function OCRProcessingStep({ draft, onChange }: Props) {
                 Use mock draft
               </button>
             </div>
+            <div className="mt-4 rounded-md border border-stone-200 bg-white/70 p-3 text-sm dark:border-stone-800 dark:bg-stone-950/50">
+              <button
+                type="button"
+                onClick={() => {
+                  const nextValue = !debugMode
+                  setDebugMode(nextValue)
+                  localStorage.setItem('print-archive-ocr-debug', String(nextValue))
+                }}
+                className="inline-flex items-center gap-2 text-stone-700 dark:text-stone-200"
+              >
+                <Bug size={15} />
+                {debugMode ? 'Hide OCR debug' : 'Show OCR debug'}
+              </button>
+              <div className="mt-3 grid grid-cols-2 gap-2">
+                <FormatButton
+                  active={imageFormat === 'bmp'}
+                  label="BMP"
+                  onClick={() => {
+                    setImageFormat('bmp')
+                    localStorage.setItem('print-archive-ocr-format', 'bmp')
+                  }}
+                />
+                <FormatButton
+                  active={imageFormat === 'png'}
+                  label="PNG"
+                  onClick={() => {
+                    setImageFormat('png')
+                    localStorage.setItem('print-archive-ocr-format', 'png')
+                  }}
+                />
+              </div>
+              <p className="mt-2 text-xs leading-5 text-stone-500 dark:text-stone-400">
+                BMP is the default fallback because Tesseract.js has a separate BMP conversion path. PNG is useful for comparison.
+              </p>
+            </div>
             {error ? (
               <div className="mt-4 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm leading-6 text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-100">
                 <strong className="block font-semibold">Local OCR failed.</strong>
@@ -187,6 +233,41 @@ export function OCRProcessingStep({ draft, onChange }: Props) {
         ) : null}
       </aside>
       <section className="grid gap-3">
+        {(debugMode || error) && debugEntries.length > 0 ? (
+          <article className="rounded-lg border border-amber-200 bg-amber-50/70 p-4 text-sm shadow-sm dark:border-amber-900 dark:bg-amber-950/20">
+            <div className="mb-3 flex items-center gap-2 font-semibold text-amber-950 dark:text-amber-100">
+              <Bug size={16} />
+              OCR debug
+            </div>
+            <div className="grid gap-4 md:grid-cols-[180px_minmax(0,1fr)]">
+              {debugEntries[0].previewDataUrl ? (
+                <img
+                  src={debugEntries[0].previewDataUrl}
+                  alt={`Prepared OCR preview for page ${debugEntries[0].pageNumber}`}
+                  className="max-h-64 w-full rounded-md border border-amber-200 bg-white object-contain dark:border-amber-900 dark:bg-stone-950"
+                />
+              ) : (
+                <div className="flex min-h-40 items-center justify-center rounded-md border border-dashed border-amber-300 text-xs text-amber-800 dark:border-amber-900 dark:text-amber-200">
+                  No preview
+                </div>
+              )}
+              <div className="grid gap-2 text-amber-950 dark:text-amber-100">
+                <DebugLine label="Stage" value={debugEntries[0].stage} />
+                <DebugLine label="Page" value={String(debugEntries[0].pageNumber)} />
+                <DebugLine label="Format" value={debugEntries[0].imageFormat.toUpperCase()} />
+                <DebugLine label="Source" value={`${debugEntries[0].sourceWidth} x ${debugEntries[0].sourceHeight}`} />
+                <DebugLine label="Prepared" value={`${debugEntries[0].preparedWidth} x ${debugEntries[0].preparedHeight}`} />
+                <DebugLine
+                  label="Crop"
+                  value={`${debugEntries[0].crop.x}, ${debugEntries[0].crop.y}, ${debugEntries[0].crop.width} x ${debugEntries[0].crop.height}`}
+                />
+                <DebugLine label="Scale" value={debugEntries[0].scale.toFixed(3)} />
+                <DebugLine label="Bytes" value={debugEntries[0].approxBytes.toLocaleString()} />
+                {debugEntries[0].message ? <DebugLine label="Error" value={debugEntries[0].message} /> : null}
+              </div>
+            </div>
+          </article>
+        ) : null}
         {!running && pages.length === 0 && !imageOnly ? (
           <article className="rounded-lg border border-dashed border-stone-300 bg-white/50 p-6 text-sm leading-6 text-stone-600 dark:border-stone-700 dark:bg-stone-900/50 dark:text-stone-300">
             Start with local OCR for real scanned pages. It may take a little while the first time because the browser downloads the English language model.
@@ -213,6 +294,35 @@ export function OCRProcessingStep({ draft, onChange }: Props) {
 
 function getStoredOcrEngine(): OcrEngine {
   return localStorage.getItem('print-archive-ocr-engine') === 'mock' ? 'mock' : 'tesseract'
+}
+
+function getStoredOcrImageFormat(): OcrImageFormat {
+  return localStorage.getItem('print-archive-ocr-format') === 'png' ? 'png' : 'bmp'
+}
+
+function FormatButton({ active, label, onClick }: { active: boolean; label: string; onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className={`h-9 rounded-full border px-3 text-xs font-semibold transition ${
+        active
+          ? 'border-stone-950 bg-stone-950 text-white dark:border-stone-100 dark:bg-stone-100 dark:text-stone-950'
+          : 'border-stone-300 text-stone-600 dark:border-stone-700 dark:text-stone-300'
+      }`}
+    >
+      {label}
+    </button>
+  )
+}
+
+function DebugLine({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="grid grid-cols-[86px_minmax(0,1fr)] gap-2 border-b border-amber-200/60 pb-1 last:border-0 dark:border-amber-900/60">
+      <span className="font-sans text-[0.68rem] font-semibold uppercase tracking-[0.12em] text-amber-800/70 dark:text-amber-200/70">{label}</span>
+      <span className="min-w-0 break-words font-mono text-xs">{value}</span>
+    </div>
+  )
 }
 
 function describeOcrError(caught: unknown) {
