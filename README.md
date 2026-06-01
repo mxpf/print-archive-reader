@@ -46,7 +46,7 @@ Each book includes:
 - `dateAdded`, `readingStatus`, `lastReadPosition`
 - `sourcePages`, `preservedImages`, `ocrStatus`, `chapters`, `richTextContent`
 
-`SourcePage` stores capture/review state such as image, page number, capture mode (`single` or `spread`), spread side (`left` or `right`), page role (`text`, `cover`, or `illustration`), image-preservation flag, notes, skipped flag, rotation, brightness, contrast, and cleanup status. `BookImageAsset` stores preserved cover and illustration images that can be rendered inside the reader. `OcrPage` stores page-level recognized HTML, confidence, and status.
+`SourcePage` stores capture/review state such as image, page number, capture mode (`single` or `spread`), spread side (`left` or `right`), page role (`text`, `cover`, or `illustration`), image-preservation flag, notes, skipped flag, rotation, brightness, contrast, crop margins, and cleanup status. `BookImageAsset` stores preserved cover and illustration images that can be rendered inside the reader. `OcrPage` stores page-level recognized HTML, confidence, and status.
 
 ## Rich Text Representation
 
@@ -81,6 +81,8 @@ The import wizard lives in `src/components/ImportWizard.tsx` and is split into:
 - `RichTextEditor`
 
 The capture step attempts to use `navigator.mediaDevices.getUserMedia` with the environment camera. When camera preview is available, the Capture button snapshots the live video frame into a JPEG page image cropped to the visible page guide, so OCR does not receive the full camera frame. If camera access is unavailable, the button can add a placeholder page for testing the import flow, and file upload remains the OCR-ready fallback. Capture supports single-page and facing-page/spread mode. In spread mode, one uploaded or captured image becomes two ordered logical pages with left/right crop metadata, so future OCR or canvas processing can crop each side while preserving page order. Captured pages can be marked as text pages, cover images, or illustrations; cover and illustration pages can be preserved in the reader, and a preserved cover can also become the library thumbnail. The component keeps the camera boundary isolated so true image capture can be upgraded without changing the rest of the flow.
+
+The cleanup step applies real OCR preparation settings. Rotation, brightness, contrast, and crop margins are saved on each `SourcePage`; the OCR adapter reads those values before preparing the page image. The crop overlay is intentionally manual for now because phone photos of curved pages and gutters still need human judgment before deskew/perspective correction is added.
 
 ## OCR
 

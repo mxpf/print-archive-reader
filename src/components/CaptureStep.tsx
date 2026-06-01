@@ -64,6 +64,7 @@ export function CaptureStep({ draft, onChange }: Props) {
       rotation: 0,
       brightness: 100,
       contrast: 100,
+      crop: { top: 0, right: 0, bottom: 0, left: 0 },
     }
 
     if (mode === 'single') {

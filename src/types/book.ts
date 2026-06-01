@@ -10,6 +10,13 @@ export type CaptureMode = 'single' | 'spread'
 
 export type SpreadSide = 'left' | 'right'
 
+export interface PageCrop {
+  top: number
+  right: number
+  bottom: number
+  left: number
+}
+
 export interface BookImageAsset {
   id: string
   sourcePageId: string
@@ -36,6 +43,7 @@ export interface SourcePage {
   rotation: number
   brightness: number
   contrast: number
+  crop?: PageCrop
 }
 
 export interface OcrPage {

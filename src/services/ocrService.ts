@@ -290,7 +290,7 @@ async function preparePageImage(page: SourcePage, imageFormat: OcrImageFormat, q
   const sourceWidth = sourceImage.naturalWidth || sourceImage.width
   const sourceHeight = sourceImage.naturalHeight || sourceImage.height
   const halfWidth = sourceWidth / 2
-  const crop =
+  const sourceCrop =
     page.captureMode === 'spread' && page.spreadSide
       ? {
           sx: page.spreadSide === 'left' ? 0 : halfWidth,
@@ -299,6 +299,7 @@ async function preparePageImage(page: SourcePage, imageFormat: OcrImageFormat, q
           sh: sourceHeight,
         }
       : { sx: 0, sy: 0, sw: sourceWidth, sh: sourceHeight }
+  const crop = applyCropMargins(sourceCrop, page.crop)
   const rotation = normalizeRotation(page.rotation)
   const targetLongEdge = quality === 'accurate' ? accurateOcrLongEdge : fastOcrLongEdge
   const scale = Math.min(maxOcrUpscale, targetLongEdge / Math.max(crop.sw, crop.sh))
@@ -403,6 +404,29 @@ function loadImage(source: string) {
     image.onerror = () => reject(new Error('Could not load page image for OCR.'))
     image.src = source
   })
+}
+
+function applyCropMargins(
+  crop: { sx: number; sy: number; sw: number; sh: number },
+  margins: SourcePage['crop'],
+) {
+  const normalized = {
+    top: clamp(margins?.top ?? 0, 0, 45),
+    right: clamp(margins?.right ?? 0, 0, 45),
+    bottom: clamp(margins?.bottom ?? 0, 0, 45),
+    left: clamp(margins?.left ?? 0, 0, 45),
+  }
+  const left = crop.sw * (normalized.left / 100)
+  const right = crop.sw * (normalized.right / 100)
+  const top = crop.sh * (normalized.top / 100)
+  const bottom = crop.sh * (normalized.bottom / 100)
+
+  return {
+    sx: crop.sx + left,
+    sy: crop.sy + top,
+    sw: Math.max(1, crop.sw - left - right),
+    sh: Math.max(1, crop.sh - top - bottom),
+  }
 }
 
 function normalizeBookPageCanvas(canvas: HTMLCanvasElement) {
