@@ -19,13 +19,20 @@ export function CaptureStep({ draft, onChange }: Props) {
   const [mediaStream, setMediaStream] = useState<MediaStream | null>(null)
   const [cameraAvailable, setCameraAvailable] = useState(false)
   const [streamError, setStreamError] = useState('')
+  const [captureError, setCaptureError] = useState('')
   const [captureMode, setCaptureMode] = useState<CaptureMode>('single')
 
   useEffect(() => {
     let stream: MediaStream | null = null
     async function startCamera() {
       try {
-        stream = await navigator.mediaDevices?.getUserMedia({ video: { facingMode: 'environment' } })
+        stream = await navigator.mediaDevices?.getUserMedia({
+          video: {
+            facingMode: { ideal: 'environment' },
+            width: { ideal: 1920 },
+            height: { ideal: 2560 },
+          },
+        })
         if (stream) {
           setMediaStream(stream)
           setCameraAvailable(true)
@@ -82,6 +89,38 @@ export function CaptureStep({ draft, onChange }: Props) {
     const nextNumber = draft.sourcePages.length + 1
     const imageUrl = mockPageImages[nextNumber % mockPageImages.length]
     savePages([...draft.sourcePages, ...createPagesFromImage(imageUrl, captureMode, nextNumber)])
+  }
+
+  const captureFrame = () => {
+    const video = videoRef.current
+    if (!video?.videoWidth || !video.videoHeight) return ''
+
+    const canvas = document.createElement('canvas')
+    canvas.width = video.videoWidth
+    canvas.height = video.videoHeight
+    const context = canvas.getContext('2d')
+    if (!context) return ''
+    context.drawImage(video, 0, 0, canvas.width, canvas.height)
+    return canvas.toDataURL('image/jpeg', 0.92)
+  }
+
+  const capturePage = () => {
+    setCaptureError('')
+    const nextNumber = draft.sourcePages.length + 1
+    const imageUrl = captureFrame()
+
+    if (imageUrl) {
+      savePages([...draft.sourcePages, ...createPagesFromImage(imageUrl, captureMode, nextNumber)])
+      return
+    }
+
+    if (cameraAvailable) {
+      setCaptureError('Camera is still warming up. Wait for the preview to settle, then tap Capture again.')
+      return
+    }
+
+    addMockPage()
+    setCaptureError('Added a placeholder page because the camera is unavailable. Placeholder pages cannot be read by OCR; use Upload for real book pages.')
   }
 
   const readFileAsDataUrl = (file: File) =>
@@ -146,9 +185,7 @@ export function CaptureStep({ draft, onChange }: Props) {
             <div className="flex h-full flex-col items-center justify-center bg-[radial-gradient(circle_at_50%_30%,#4b5563,#111827_70%)] p-8 text-center">
               <Camera size={42} />
               <p className="mt-4 max-w-xs text-sm text-stone-200">{streamError || 'Preparing camera preview...'}</p>
-              <p className="mt-2 max-w-xs text-xs text-stone-400">
-                The prototype keeps the camera API boundary here. Capture currently saves a realistic page placeholder if live capture is unavailable.
-              </p>
+              <p className="mt-2 max-w-xs text-xs text-stone-400">Use Upload for OCR-ready images, or add a placeholder only for testing the import flow.</p>
             </div>
           )}
           <div className="pointer-events-none absolute inset-5 rounded-md border-2 border-white/70" />
@@ -163,11 +200,15 @@ export function CaptureStep({ draft, onChange }: Props) {
         <div className="grid grid-cols-2 gap-3 p-4">
           <button
             type="button"
-            onClick={addMockPage}
+            onClick={capturePage}
             className="inline-flex h-14 items-center justify-center gap-2 rounded-full bg-white text-sm font-semibold text-stone-950"
           >
             <Camera size={20} />
-            {captureMode === 'spread' ? `Capture Pages ${draft.sourcePages.length + 1}-${draft.sourcePages.length + 2}` : `Capture Page ${draft.sourcePages.length + 1}`}
+            {cameraAvailable
+              ? captureMode === 'spread'
+                ? `Capture Pages ${draft.sourcePages.length + 1}-${draft.sourcePages.length + 2}`
+                : `Capture Page ${draft.sourcePages.length + 1}`
+              : 'Add placeholder'}
           </button>
           <label className="inline-flex h-14 cursor-pointer items-center justify-center gap-2 rounded-full border border-white/25 text-sm font-semibold">
             <ImagePlus size={20} />
@@ -181,6 +222,7 @@ export function CaptureStep({ draft, onChange }: Props) {
             />
           </label>
         </div>
+        {captureError ? <p className="px-4 pb-4 text-sm text-amber-200">{captureError}</p> : null}
       </section>
 
       <aside className="rounded-lg border border-stone-200 bg-white/70 p-3 shadow-sm dark:border-stone-800 dark:bg-stone-900/70">

@@ -166,6 +166,26 @@ export async function runTesseractOcr(
         debug: preparedImage.debug,
       })
 
+      if (!preparedImage.debug.previewDataUrl || preparedImage.debug.preparedWidth === 0 || preparedImage.debug.preparedHeight === 0) {
+        const message =
+          preparedImage.debug.message ??
+          `Page ${page.pageNumber} is not an OCR-ready image. Go back to Capture and use the live camera or Upload with a real page photo.`
+        onProgress({
+          engine: 'tesseract',
+          current: index,
+          total: usablePages.length,
+          pageNumber: page.pageNumber,
+          pageProgress: 0,
+          status: `Invalid source for page ${page.pageNumber}`,
+          debug: {
+            ...preparedImage.debug,
+            stage: 'invalid source',
+            message,
+          },
+        })
+        throw new Error(message)
+      }
+
       try {
         const { data } = await worker.recognize(preparedImage.image)
         const confidence = Math.round(data.confidence ?? 0)
