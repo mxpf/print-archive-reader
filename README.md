@@ -1,6 +1,13 @@
 # Personal Reading Archive
 
-I wanted to keep part of my pre-DRM book collection with me during the day, so I created a polished mobile-first prototype for digitizing personal print books into a searchable reading library. It covers the full product loop:
+I wanted to keep part of my pre-DRM book collection with me during the day, so I designed a mobile-first prototype for turning personal print books into a searchable, typography-focused reading library.
+
+**[Open the prototype](https://maxpfennig.haus/print-archive-reader/)**
+
+![Personal Reading Archive library](docs/preview.png)
+
+The prototype follows the complete product loop:
+
 1. create book metadata
 2. capture pages
 3. review cleanup controls
@@ -141,12 +148,17 @@ src/
   utils/           library filtering and sorting
 ```
 
-## To Do List
+## Current boundaries
+
+This is a working product prototype rather than a production digitization service. The most meaningful next steps would be:
 
 - Add DOMPurify before saving edited HTML.
 - Add a service worker and real app icons for full PWA install behavior.
-- Capture actual camera frames to canvas instead of placeholder pages.
-- Add crop/deskew/contrast image processing.
+- Add perspective correction and automatic deskew for phone captures.
 - Improve OCR layout detection for columns, running headers, footnotes, page zones, and illustrations.
 - Add language selection and batch quality settings for Tesseract.js or a private OCR adapter.
 - Add export formats such as EPUB, HTML, Markdown, or PDF.
+
+## License
+
+MIT
